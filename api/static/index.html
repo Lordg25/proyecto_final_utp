@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gestión de Incidencias TI</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+
+  <header class="header">
+    <div class="header-inner">
+      <div class="brand">
+        <h1>Gestión de Incidencias TI</h1>
+        <p>Mesa de ayuda distribuida sobre Nginx, FastAPI y PostgreSQL</p>
+      </div>
+
+      <div class="status-bar">
+        <div class="status-item">
+          <span id="dbDot" class="dot"></span>
+          Base de datos: <strong id="dbText">conectada</strong>
+        </div>
+        <div class="status-item">
+          Última respuesta: <span id="nodeBadge" class="node-tag node-api1">api-1</span>
+        </div>
+        <a href="/docs" target="_blank" class="link-btn">Documentación API</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="summary-grid">
+      <div class="summary-card">
+        <div class="label">Total registradas</div>
+        <div class="value" id="kpiTotal">0</div>
+      </div>
+      <div class="summary-card">
+        <div class="label">Abiertas</div>
+        <div class="value" id="kpiOpen">0</div>
+      </div>
+      <div class="summary-card">
+        <div class="label">En proceso</div>
+        <div class="value" id="kpiProg">0</div>
+      </div>
+      <div class="summary-card">
+        <div class="label">Cerradas</div>
+        <div class="value" id="kpiClosed">0</div>
+      </div>
+    </section>
+
+    <section class="layout">
+      <div class="sidebar">
+        <div class="card">
+          <div class="card-header">
+            <h2>Nueva incidencia</h2>
+          </div>
+          <div class="card-body">
+            <form id="incidentForm">
+              <div class="field">
+                <label for="titulo">Título</label>
+                <input id="titulo" type="text" required maxlength="200" placeholder="Falla de red en laboratorio 2" />
+              </div>
+
+              <div class="field">
+                <label for="descripcion">Descripción</label>
+                <textarea id="descripcion" required placeholder="Detalle del problema técnico"></textarea>
+              </div>
+
+              <div class="field">
+                <label for="prioridad">Prioridad</label>
+                <select id="prioridad">
+                  <option value="baja">Baja</option>
+                  <option value="media" selected>Media</option>
+                  <option value="alta">Alta</option>
+                </select>
+              </div>
+
+              <button id="saveBtn" type="submit" class="btn-primary">Guardar incidencia</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Prueba de balanceo</h2>
+            <button id="burstBtn" type="button" class="btn-secondary">Probar 10 peticiones</button>
+          </div>
+          <div class="card-body">
+            <div class="helper-text">
+              Distribución de respuestas en GET /health entre réplicas:
+            </div>
+            <div id="lbGrid" class="lb-grid">
+              <div class="lb-cell">1</div>
+              <div class="lb-cell">2</div>
+              <div class="lb-cell">3</div>
+              <div class="lb-cell">4</div>
+              <div class="lb-cell">5</div>
+              <div class="lb-cell">6</div>
+              <div class="lb-cell">7</div>
+              <div class="lb-cell">8</div>
+              <div class="lb-cell">9</div>
+              <div class="lb-cell">10</div>
+            </div>
+            <div id="lbSummary" class="lb-summary">api-1: 0 | api-2: 0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Listado de incidencias</h2>
+          <button id="refreshBtn" type="button" class="btn-secondary">Actualizar</button>
+        </div>
+
+        <div class="toolbar">
+          <div class="tabs" id="filterTabs">
+            <button type="button" class="tab active" data-filter="todos">Todas</button>
+            <button type="button" class="tab" data-filter="abierto">Abiertas</button>
+            <button type="button" class="tab" data-filter="en_proceso">En proceso</button>
+            <button type="button" class="tab" data-filter="cerrado">Cerradas</button>
+          </div>
+
+          <input id="searchBox" class="search-input" type="search" placeholder="Buscar por ID o título..." />
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Detalle</th>
+                <th>Prioridad</th>
+                <th>Estado</th>
+                <th>Fecha</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="tableBody">
+              <tr>
+                <td colspan="6" class="empty">Cargando registros...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="noticeArea"></div>
+
+  <script>
+    let incidents = [];
+    let currentFilter = "todos";
+    let searchTerm = "";
+
+    function notify(msg) {
+      const area = document.getElementById("noticeArea");
+      area.innerHTML = "";
+      const box = document.createElement("div");
+      box.className = "notice";
+      box.textContent = msg;
+      area.appendChild(box);
+      setTimeout(() => box.remove(), 3000);
+    }
+
+    function updateInstanceBadge(instancia) {
+      if (!instancia) return;
+      const badge = document.getElementById("nodeBadge");
+      badge.textContent = instancia;
+      badge.className = "node-tag " + (instancia === "api-2" ? "node-api2" : "node-api1");
+    }
+
+    async function requestJson(method, url, payload = null) {
+      const options = {
+        method,
+        headers: { "Accept": "application/json" },
+        cache: "no-store"
+      };
+      if (payload !== null) {
+        options.headers["Content-Type"] = "application/json";
+        options.body = JSON.stringify(payload);
+      }
+      const res = await fetch(url, options);
+      const data = await res.json().catch(() => ({}));
+      updateInstanceBadge(data.instancia);
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    function escapeHtml(text) {
+      return String(text ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function formatDate(iso) {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      return d.toLocaleString("es-PE", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+    }
+
+    function estadoTexto(est) {
+      if (est === "en_proceso") return "En proceso";
+      if (est === "cerrado") return "Cerrado";
+      return "Abierto";
+    }
+
+    function renderSummary() {
+      document.getElementById("kpiTotal").textContent = incidents.length;
+      document.getElementById("kpiOpen").textContent = incidents.filter(i => i.estado === "abierto").length;
+      document.getElementById("kpiProg").textContent = incidents.filter(i => i.estado === "en_proceso").length;
+      document.getElementById("kpiClosed").textContent = incidents.filter(i => i.estado === "cerrado").length;
+    }
+
+    function renderTable() {
+      const body = document.getElementById("tableBody");
+      const q = searchTerm.trim().toLowerCase();
+
+      const filtered = incidents.filter(item => {
+        if (currentFilter !== "todos" && item.estado !== currentFilter) return false;
+        if (q) {
+          const text = `${item.id} ${item.titulo} ${item.descripcion}`.toLowerCase();
+          if (!text.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        body.innerHTML = '<tr><td colspan="6" class="empty">No hay incidencias registradas para este filtro.</td></tr>';
+        return;
+      }
+
+      body.innerHTML = filtered.map(inc => {
+        const prioClass = ["alta", "media", "baja"].includes(inc.prioridad) ? `prio-${inc.prioridad}` : "prio-media";
+        const estClass = ["abierto", "en_proceso", "cerrado"].includes(inc.estado) ? `est-${inc.estado}` : "est-abierto";
+
+        return `
+          <tr>
+            <td style="font-family: Consolas, monospace; font-weight: 700;">#${inc.id}</td>
+            <td>
+              <div class="inc-title">${escapeHtml(inc.titulo)}</div>
+              <div class="inc-desc">${escapeHtml(inc.descripcion)}</div>
+            </td>
+            <td><span class="badge ${prioClass}">${escapeHtml(inc.prioridad)}</span></td>
+            <td><span class="badge ${estClass}">${estadoTexto(inc.estado)}</span></td>
+            <td style="font-family: Consolas, monospace; font-size: 12px; white-space: nowrap;">${formatDate(inc.creado_en)}</td>
+            <td>
+              <div class="actions-cell">
+                <select class="state-select" onchange="cambiarEstado(${inc.id}, this.value)">
+                  <option value="abierto" ${inc.estado === "abierto" ? "selected" : ""}>Abierto</option>
+                  <option value="en_proceso" ${inc.estado === "en_proceso" ? "selected" : ""}>En proceso</option>
+                  <option value="cerrado" ${inc.estado === "cerrado" ? "selected" : ""}>Cerrado</option>
+                </select>
+                <button type="button" class="btn-delete" onclick="eliminarIncidencia(${inc.id})">Eliminar</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function loadIncidents() {
+      const res = await requestJson("GET", "/incidencias");
+      if (res.ok) {
+        incidents = res.data.incidencias || [];
+        renderSummary();
+        renderTable();
+      }
+    }
+
+    async function checkHealth() {
+      try {
+        const res = await requestJson("GET", "/health");
+        const dot = document.getElementById("dbDot");
+        const text = document.getElementById("dbText");
+        if (res.ok && res.data.status === "ok") {
+          dot.classList.remove("offline");
+          text.textContent = res.data.db || "conectada";
+        } else {
+          dot.classList.add("offline");
+          text.textContent = "desconectada";
+        }
+      } catch {
+        document.getElementById("dbDot").classList.add("offline");
+        document.getElementById("dbText").textContent = "sin conexión";
+      }
+    }
+
+    window.cambiarEstado = async function(id, nuevoEstado) {
+      const res = await requestJson("PATCH", `/incidencias/${id}`, { estado: nuevoEstado });
+      if (res.ok && res.data.incidencia) {
+        const idx = incidents.findIndex(i => i.id === id);
+        if (idx !== -1) incidents[idx] = res.data.incidencia;
+        renderSummary();
+        renderTable();
+        notify(`Incidencia #${id} actualizada en ${res.data.instancia}`);
+      }
+    };
+
+    window.eliminarIncidencia = async function(id) {
+      const res = await requestJson("DELETE", `/incidencias/${id}`);
+      if (res.ok) {
+        incidents = incidents.filter(i => i.id !== id);
+        renderSummary();
+        renderTable();
+        notify(`Incidencia #${id} eliminada en ${res.data.instancia}`);
+      }
+    };
+
+    document.getElementById("incidentForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("saveBtn");
+      const titulo = document.getElementById("titulo").value.trim();
+      const descripcion = document.getElementById("descripcion").value.trim();
+      const prioridad = document.getElementById("prioridad").value;
+      if (!titulo || !descripcion) return;
+
+      btn.disabled = true;
+      try {
+        const res = await requestJson("POST", "/incidencias", {
+          titulo,
+          descripcion,
+          prioridad,
+          estado: "abierto"
+        });
+        if (res.ok && res.data.incidencia) {
+          incidents.unshift(res.data.incidencia);
+          renderSummary();
+          renderTable();
+          e.target.reset();
+          notify(`Incidencia #${res.data.incidencia.id} guardada en ${res.data.instancia}`);
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("burstBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("burstBtn");
+      const cells = document.getElementById("lbGrid").children;
+      btn.disabled = true;
+
+      for (let i = 0; i < 10; i++) {
+        cells[i].className = "lb-cell";
+        cells[i].textContent = String(i + 1);
+      }
+
+      let c1 = 0;
+      let c2 = 0;
+      for (let i = 0; i < 10; i++) {
+        try {
+          const res = await requestJson("GET", "/health");
+          const inst = res.data.instancia || "error";
+          if (inst === "api-1") c1++;
+          if (inst === "api-2") c2++;
+          cells[i].className = "lb-cell " + (inst === "api-2" ? "api-2" : "api-1");
+          cells[i].textContent = inst;
+        } catch {
+          cells[i].textContent = "error";
+        }
+      }
+
+      document.getElementById("lbSummary").textContent = `api-1: ${c1} | api-2: ${c2}`;
+      notify(`Balanceo completado: api-1 ${c1}, api-2 ${c2}`);
+      btn.disabled = false;
+    });
+
+    document.querySelectorAll(".tab").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+        btn.classList.add("active");
+        currentFilter = btn.dataset.filter;
+        renderTable();
+      });
+    });
+
+    document.getElementById("searchBox").addEventListener("input", (e) => {
+      searchTerm = e.target.value;
+      renderTable();
+    });
+
+    document.getElementById("refreshBtn").addEventListener("click", loadIncidents);
+
+    (async () => {
+      await checkHealth();
+      await loadIncidents();
+    })();
+  </script>
+</body>
+</html>
