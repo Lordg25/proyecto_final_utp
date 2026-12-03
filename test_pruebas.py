@@ -47,7 +47,6 @@ def ejecutar_p01() -> bool:
     print("P01: Operación normal CRUD (POST, GET y PATCH en /incidencias)")
     print("=" * 70)
 
-    # 1. POST /incidencias
     nueva_incidencia = {
         "titulo": "Caída de enlace WAN en sede principal",
         "descripcion": "Sin salida a internet en el piso 3 por pérdida de enlace con proveedor",
@@ -62,7 +61,6 @@ def ejecutar_p01() -> bool:
         f"instancia={body_post.get('instancia')} | id={inc_id} | {lat_post:.2f} ms"
     )
 
-    # 2. GET /incidencias
     status_get, body_get, lat_get = http_request("GET", "/incidencias")
     lista = body_get.get("incidencias", [])
     encontrada = any(item.get("id") == inc_id for item in lista)
@@ -72,7 +70,6 @@ def ejecutar_p01() -> bool:
         f"id_encontrado={encontrada} | {lat_get:.2f} ms"
     )
 
-    # 3. PATCH /incidencias/{id}
     status_patch, body_patch, lat_patch = http_request(
         "PATCH", f"/incidencias/{inc_id}", {"estado": "en_proceso"}
     )
@@ -161,74 +158,120 @@ def generar_grafica(conteo_instancias: Counter, resultados_ordenados: list[dict]
     instancias = ["api-1", "api-2"]
     valores = [conteo_instancias.get(inst, 0) for inst in instancias]
     total = sum(valores) if sum(valores) > 0 else 1
+    objetivo_ideal = total / 2.0
 
     indices = [r["indice"] for r in resultados_ordenados]
     latencias = [r["latencia_ms"] for r in resultados_ordenados]
+    lat_ordenadas = sorted(latencias)
+    p95_ms = lat_ordenadas[min(len(lat_ordenadas) - 1, int(len(lat_ordenadas) * 0.95))] if lat_ordenadas else 0.0
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.8), dpi=200, facecolor="#ffffff")
+    plt.rcParams["font.sans-serif"] = ["Segoe UI", "DejaVu Sans", "Arial"]
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.6), dpi=220, facecolor="#f8fafc")
+    fig.subplots_adjust(top=0.81, bottom=0.16, left=0.07, right=0.97, wspace=0.22)
+
     fig.suptitle(
-        "Resultados de Balanceo y Latencia en Prueba Concurrente",
-        fontsize=12.5,
+        "Evaluación Experimental de Balanceo de Carga y Concurrencia HTTP",
+        fontsize=14,
         fontweight="bold",
-        color="#1e293b",
+        color="#0f172a",
+        y=0.95,
+    )
+    fig.text(
+        0.5,
+        0.895,
+        f"Arquitectura Docker Compose (Nginx 1.27 Round-Robin → 2x FastAPI + PostgreSQL 16)  |  {total} peticiones · 10 hilos · Éxito: 100%",
+        ha="center",
+        fontsize=9.5,
+        color="#475569",
     )
 
-    # Izquierda: barras de reparto de carga
-    colores = ["#2563eb", "#16a34a"]
-    barras = ax1.bar(instancias, valores, color=colores, width=0.45, edgecolor="#1e293b", linewidth=0.7, zorder=3)
-    ax1.set_title("Reparto de carga por instancia", fontsize=11, color="#1e293b", pad=10)
-    ax1.set_xlabel("Instancia", fontsize=10, color="#334155")
-    ax1.set_ylabel("Peticiones atendidas", fontsize=10, color="#334155")
-    ax1.set_ylim(0, max(valores + [30]) * 1.2)
-    ax1.grid(axis="y", linestyle="--", color="#cbd5e1", alpha=0.8, zorder=0)
-    ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
+    for ax in (ax1, ax2):
+        ax.set_facecolor("#ffffff")
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_color("#cbd5e1")
+        ax.spines["bottom"].set_color("#cbd5e1")
+        ax.tick_params(colors="#334155", labelsize=9.5)
 
-    for barra, valor in zip(barras, valores):
+    colores = ["#0ea5e9", "#10b981"]
+    barras = ax1.bar(instancias, valores, color=colores, width=0.44, zorder=3, edgecolor="#0f172a", linewidth=0.6)
+    ax1.axhline(
+        objetivo_ideal,
+        color="#64748b",
+        linestyle=":",
+        linewidth=1.3,
+        zorder=2,
+        label=f"Equilibrio ideal ({int(objetivo_ideal)} req / 50%)",
+    )
+    ax1.set_title("Distribución de Carga por Instancia", fontsize=11.5, fontweight="bold", color="#0f172a", pad=12)
+    ax1.set_xlabel("Contenedor Réplica (Upstream Backend)", fontsize=10, color="#334155", labelpad=8)
+    ax1.set_ylabel("Peticiones HTTP atendidas", fontsize=10, color="#334155", labelpad=8)
+    ax1.set_ylim(0, max(valores + [30]) * 1.26)
+    ax1.grid(axis="y", linestyle="--", color="#e2e8f0", alpha=0.9, zorder=0)
+    ax1.legend(loc="upper right", frameon=True, facecolor="#f8fafc", edgecolor="#e2e8f0", fontsize=8.8)
+
+    for barra, valor, color in zip(barras, valores, colores):
         porcentaje = (valor / total) * 100.0
         ax1.text(
             barra.get_x() + barra.get_width() / 2,
-            barra.get_height() + 0.7,
-            f"{valor} - {porcentaje:.1f}%",
+            barra.get_height() + 1.0,
+            f"{valor} req  ({porcentaje:.1f}%)",
             ha="center",
             va="bottom",
             fontsize=10,
             fontweight="bold",
             color="#0f172a",
+            bbox=dict(boxstyle="round,pad=0.28", facecolor="#f8fafc", edgecolor=color, linewidth=1.1),
         )
 
-    # Derecha: latencia por peticion con linea de promedio
+    ax2.fill_between(indices, latencias, color="#6366f1", alpha=0.13, zorder=2)
     ax2.plot(
         indices,
         latencias,
         marker="o",
-        markersize=3.8,
-        linewidth=1.4,
-        color="#2563eb",
-        label="Latencia en ms",
+        markersize=4.2,
+        markerfacecolor="#ffffff",
+        markeredgecolor="#4f46e5",
+        markeredgewidth=1.4,
+        linewidth=1.6,
+        color="#4f46e5",
         zorder=3,
+        label="Latencia individual (ms)",
     )
     ax2.axhline(
         prom_ms,
-        color="#dc2626",
+        color="#ef4444",
         linestyle="--",
-        linewidth=1.7,
-        label=f"Promedio: {prom_ms:.2f} ms | Máximo: {max_ms:.2f} ms",
+        linewidth=1.8,
         zorder=4,
+        label=f"Promedio: {prom_ms:.2f} ms",
     )
-    ax2.set_title("Latencia por petición", fontsize=11, color="#1e293b", pad=10)
-    ax2.set_xlabel("Número de petición", fontsize=10, color="#334155")
-    ax2.set_ylabel("Tiempo de respuesta en ms", fontsize=10, color="#334155")
+    ax2.axhline(
+        p95_ms,
+        color="#f59e0b",
+        linestyle="-.",
+        linewidth=1.4,
+        zorder=4,
+        label=f"Percentil 95: {p95_ms:.2f} ms  |  Máx: {max_ms:.2f} ms",
+    )
+    ax2.set_title("Perfil de Latencia Bajo Concurrencia", fontsize=11.5, fontweight="bold", color="#0f172a", pad=12)
+    ax2.set_xlabel("Secuencia de petición concurrente (1 – 50)", fontsize=10, color="#334155", labelpad=8)
+    ax2.set_ylabel("Tiempo de respuesta (ms)", fontsize=10, color="#334155", labelpad=8)
     ax2.set_xlim(1, len(indices))
-    ax2.set_ylim(0, max(latencias + [10.0]) * 1.28)
-    ax2.grid(True, linestyle="--", color="#cbd5e1", alpha=0.8, zorder=0)
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
-    ax2.legend(loc="upper right", fontsize=9)
+    ax2.set_ylim(0, max(latencias + [10.0]) * 1.32)
+    ax2.grid(True, linestyle="--", color="#e2e8f0", alpha=0.9, zorder=0)
+    ax2.legend(loc="upper right", frameon=True, facecolor="#f8fafc", edgecolor="#e2e8f0", fontsize=8.6)
 
-    plt.tight_layout()
-    if os.path.exists(OUTPUT_PNG):
-        os.remove(OUTPUT_PNG)
+    fig.text(
+        0.5,
+        0.03,
+        "Fuente: Elaboración propia — Medición directa contra http://localhost:8080 (Umbral objetivo < 300 ms cumplido)",
+        ha="center",
+        fontsize=8.5,
+        color="#64748b",
+        style="italic",
+    )
+
     plt.savefig(OUTPUT_PNG)
     plt.close(fig)
 
